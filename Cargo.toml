@@ -1,0 +1,14 @@
+[package]
+name = "textrank"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "textrank"
+path = "src/lib.rs"
+
+[[bin]]
+name = "textrank"
+path = "src/main.rs"
+
+[dependencies]

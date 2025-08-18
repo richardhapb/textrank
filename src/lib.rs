@@ -6,6 +6,7 @@ use std::{
 pub struct Graph {
     n: usize,
     tokens_map: HashMap<String, Vec<(String, f32)>>,
+    pagerank_map: HashMap<String, f32>,
 }
 
 impl Graph {
@@ -36,7 +37,13 @@ impl Graph {
             }
         }
 
-        Self { n, tokens_map }
+        let pagerank_map = Self::pagerank(&tokens_map, 0.85, 30, 0.0001);
+
+        Self {
+            n,
+            tokens_map,
+            pagerank_map,
+        }
     }
 
     // Bag of words
@@ -75,15 +82,60 @@ impl Graph {
 
         multiply_vectors(&v1, &v2) as f32 / (v1_mod * v2_mod)
     }
+
+    fn pagerank(
+        tokens: &HashMap<String, Vec<(String, f32)>>,
+        damping: f32,
+        max_iterations: usize,
+        convergence_threshold: f32,
+    ) -> HashMap<String, f32> {
+        let mut ranks = HashMap::new();
+        tokens.iter().for_each(|(t, _)| {
+            ranks.insert(t.clone(), 1.0 / t.len() as f32);
+        });
+
+        let mut reverse: HashMap<&String, Vec<(&String, &f32)>> = HashMap::new();
+
+        // Create a reverse directed graph, from target to source
+        for (source, params) in tokens {
+            for (target, weight) in params {
+                reverse
+                    .entry(target)
+                    .or_insert(Vec::new())
+                    .push((source, weight));
+            }
+        }
+
+        let n = tokens.len();
+        let random_factor = 1.0 - damping / n as f32;
+
+        for (source, params) in tokens {
+            let mut total = ranks.get(source).unwrap_or(&0.0);
+            if let Some(inbound) = reverse.get(source) {
+                let mut rank = random_factor;
+                for (target, tparams) in inbound {
+                    let n_outbounds = inbound.len();
+                    let prj: f32 = tokens.get(*target).map(|links| links.iter().map(|(_, w)| *w).sum()).unwrap_or(1.0);
+
+                    rank += damping * prj / n_outbounds as f32;
+                }
+            }
+        }
+
+        ranks
+    }
 }
 
 impl Display for Graph {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "Graph with {} tokens", self.n)?;
-        for (token, pairs) in &self.tokens_map {
-            for (pair, similarity) in pairs {
-                writeln!(f, "{} -> {} (similarity: {:.4})", token, pair, similarity)?;
-            }
+
+        // Collect and sort pagerank values in descending order
+        let mut sorted_items: Vec<(&String, &f32)> = self.pagerank_map.iter().collect();
+        sorted_items.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (token, weight) in sorted_items {
+            writeln!(f, "{} -> {}", token, weight)?;
         }
         Ok(())
     }

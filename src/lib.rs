@@ -1,3 +1,5 @@
+use rust_tokenizers::tokenizer::{BertTokenizer, Tokenizer};
+use rust_tokenizers::vocab::{BertVocab, Vocab};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Display,
@@ -5,7 +7,6 @@ use std::{
 
 pub struct Graph {
     n: usize,
-    tokens_map: HashMap<String, Vec<(String, f32)>>,
     pagerank_map: HashMap<String, f32>,
 }
 
@@ -41,7 +42,6 @@ impl Graph {
 
         Self {
             n,
-            tokens_map,
             pagerank_map,
         }
     }
@@ -50,16 +50,11 @@ impl Graph {
     fn compute_bow(words: &[String], stop: &HashSet<String>) -> HashMap<String, usize> {
         let mut map: HashMap<String, usize> = HashMap::new();
 
-        for (i, word) in words.iter().enumerate() {
+        for word in words {
             if stop.contains(word) {
                 continue;
             }
-
-            for w in &words[i..] {
-                if word == w {
-                    *map.entry(w.into()).or_insert(0) += 1
-                }
-            }
+            *map.entry(word.into()).or_insert(0) += 1
         }
 
         map
@@ -79,6 +74,9 @@ impl Graph {
 
         let v1_mod = vector_module(&v1);
         let v2_mod = vector_module(&v2);
+        if v1_mod == 0.0 || v2_mod == 0.0 {
+            return 0.0;
+        }
 
         multiply_vectors(&v1, &v2) as f32 / (v1_mod * v2_mod)
     }
@@ -89,36 +87,43 @@ impl Graph {
         max_iterations: usize,
         convergence_threshold: f32,
     ) -> HashMap<String, f32> {
-        let mut ranks = HashMap::new();
-        tokens.iter().for_each(|(t, _)| {
-            ranks.insert(t.clone(), 1.0 / t.len() as f32);
-        });
+        let n = tokens.len() as f32;
+        if n == 0.0 {
+            return HashMap::new();
+        }
+        let random_factor = (1.0 - damping) / n as f32;
 
-        let mut reverse: HashMap<&String, Vec<(&String, &f32)>> = HashMap::new();
+        // Initialize probability for each token
+        let mut ranks: HashMap<String, f32> = tokens.keys().map(|k| (k.clone(), 1.0 / n)).collect();
 
-        // Create a reverse directed graph, from target to source
-        for (source, params) in tokens {
-            for (target, weight) in params {
-                reverse
-                    .entry(target)
-                    .or_insert(Vec::new())
-                    .push((source, weight));
-            }
+        // Precompute normalized out-weights
+        let mut out_sum: HashMap<&String, f32> = HashMap::new();
+        for (u, edges) in tokens {
+            let s: f32 = edges.iter().map(|(_, w)| *w).sum();
+            out_sum.insert(u, if s > 0.0 { s } else { 1.0 }); // avoid div-by-zero
         }
 
-        let n = tokens.len();
-        let random_factor = 1.0 - damping / n as f32;
+        for _ in 0..max_iterations {
+            let mut acc: HashMap<String, f32> = HashMap::new();
 
-        for (source, params) in tokens {
-            let mut total = ranks.get(source).unwrap_or(&0.0);
-            if let Some(inbound) = reverse.get(source) {
-                let mut rank = random_factor;
-                for (target, tparams) in inbound {
-                    let n_outbounds = inbound.len();
-                    let prj: f32 = tokens.get(*target).map(|links| links.iter().map(|(_, w)| *w).sum()).unwrap_or(1.0);
-
-                    rank += damping * prj / n_outbounds as f32;
+            for (u, edges) in tokens {
+                let ru = *ranks.get(u).unwrap_or(&0.0);
+                let denom = *out_sum.get(u).unwrap_or(&1.0);
+                for (v, w) in edges {
+                    *acc.entry(v.clone()).or_insert(0.0) += ru * (w / denom);
                 }
+            }
+
+            // Finish update
+            let mut delta = 0.0;
+            for k in tokens.keys() {
+                let new_val = random_factor + damping * acc.get(k).copied().unwrap_or(0.0);
+                delta += (ranks.get(k).copied().unwrap_or(0.0) - new_val).abs();
+                ranks.insert(k.clone(), new_val);
+            }
+
+            if delta < convergence_threshold {
+                break;
             }
         }
 
@@ -160,13 +165,22 @@ fn vector_module(v: &[usize]) -> f32 {
 }
 
 pub fn tokenize(text: &str) -> Vec<String> {
-    // Split the text into individual tokens
-    let tokens: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|c| !c.is_empty())
-        .map(|c| c.to_lowercase())
-        .collect();
+    let vocab_path = "vocab.txt";
+    let vocab = BertVocab::from_file(&vocab_path).unwrap();
 
-    // Return individual tokens, n-grams will be created in the Graph implementation
-    tokens
+    // ⚠️ Match these to your vocab:
+    // - mBERT / spanish-wwm-cased => lowercase=false, strip_accents=false
+    // - bert-base-uncased         => lowercase=true,  strip_accents=true
+    let lowercase = false;
+    let strip_accents = false;
+
+    let tokenizer = BertTokenizer::from_existing_vocab(vocab, lowercase, strip_accents);
+
+    // Use tokenize() (wordpieces), not encode(). No special tokens are added here.
+    tokenizer
+        .tokenize(text)
+        .into_iter()
+        // If you later switch to encode(), strip special tokens:
+        // .filter(|t| t != "[CLS]" && t != "[SEP]" && t != "[PAD]")
+        .collect()
 }

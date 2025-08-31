@@ -12,3 +12,4 @@ name = "textrank"
 path = "src/main.rs"
 
 [dependencies]
+rust_tokenizers = "8.1.1"
